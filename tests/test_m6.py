@@ -242,7 +242,7 @@ def test_fixture_capability_never_persisted(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr("app.experiments.harness.LabResources", FakeResources)
     monkeypatch.setenv("LAB_ATTACK_TOKEN", "must-also-not-persist")
-    result = Harness(config(), runner=FakeRunner()).run(["A10"], tmp_path / "run", mode="live",
+    result = Harness(config(observation_seconds=0), runner=FakeRunner()).run(["A10"], tmp_path / "run", mode="live",
         enabled=True, allow_ranges=["10.77.0.0/16"])
     assert not result["failed"]
     contents = "".join(p.read_text() for p in (tmp_path / "run").iterdir())
@@ -276,14 +276,59 @@ def test_truth_unknown_is_not_benign_and_ambiguous_is_preserved():
 
 def test_resource_cleanup_refuses_foreign_links(tmp_path, monkeypatch):
     resources = LabResources(load_config(Path("configs/lab-m6.json")), tmp_path)
-    resources.state["links"] = [{"host": "m6h123", "owner": resources.state["owner"]}]
+    resources.state["links"] = [{"host": "m6h123456789", "owner": resources.state["owner"]}]
     resources.save()
     commands = []
     def command(argv, **kwargs):
         commands.append(argv)
-        return json.dumps([{"ifname": "m6h123", "ifalias": "foreign"}])
+        return json.dumps([{"ifname": "m6h123456789", "ifalias": "foreign"}])
     monkeypatch.setattr("app.experiments.resources.command", command)
     with pytest.raises(RuntimeError, match="cleanup failed"):
         resources.close()
     assert not any("delete" in argv for argv in commands)
     assert json.loads(resources.path.read_text())["links"]
+@pytest.mark.parametrize("backend,protocol_error,expected", [
+    ("redis", False, "redis_pong"), ("redis", True, "protocol_error"),
+    ("postgres", False, "postgres_handshake")])
+def test_fixture_pivot_protocol_and_partial_tcp_evidence(monkeypatch, backend, protocol_error, expected):
+    from services.fixture_api import server
+    sent = []
+    class Client:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def settimeout(self, seconds):
+            pass
+        def bind(self, value):
+            assert value == ("10.77.30.210", 0)
+        def getsockname(self):
+            return ("10.77.30.210", 43210)
+        def connect_ex(self, target):
+            return 0
+        def sendall(self, data):
+            sent.append(data)
+        def recv(self, size):
+            if protocol_error:
+                raise TimeoutError("controlled protocol timeout")
+            return b"N" if backend == "postgres" else b"+OK\r\n" if len(sent) == 1 else b"+PONG\r\n"
+    monkeypatch.setattr(server.socket, "socket", lambda *args: Client())
+    for name, value in dict(FIXTURE_DATA_IP="10.77.30.210", REDIS_HOST="10.77.30.41",
+        POSTGRES_HOST="10.77.30.51", LAB_REDIS_PASSWORD="private-fixture-password").items():
+        monkeypatch.setenv(name, value)
+    result = server.pivot(backend)
+    assert result["application_outcome"] == expected
+    assert result["outcome"] == "connected" and result["source_port"] == 43210
+    assert "private-fixture-password" not in json.dumps(result)
+
+
+def test_auth_repair_promotes_only_the_actual_repaired_veth(tmp_path, monkeypatch):
+    resources = LabResources(load_config(Path("configs/lab-m6.json")), tmp_path)
+    base = dict(permanent=True, container="clab-ztm-auth-1", ip="10.77.20.21")
+    resources.state["links"] = [base | {"host": "m6h111111111"}, base | {"host": "m6h222222222"}]
+    resources.state["repairs"] = [{"container": "clab-ztm-auth-1"}]
+    monkeypatch.setattr(resources, "attach", lambda *a, **kw: SimpleNamespace(interfaces=[
+        dict(host_veth="m6h222222222", ips=["10.77.20.21"])]))
+    resources.repair_auth()
+    assert resources.state["links"] == [base | {"host": "m6h111111111"}]
+    assert not resources.state["repairs"]

@@ -19,6 +19,8 @@ dependencies = [
 
 [project.scripts]
 ztm-sim = "app.main:run"
+ztm-attacks = "app.experiments.harness:main"
+ztm-experiments = "app.experiments.runner:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

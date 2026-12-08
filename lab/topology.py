@@ -108,6 +108,7 @@ def build_topology(config: dict, web_config: str = "../services/web/nginx.conf")
     if config.get("attack_fixtures") is True:
         node("fixture-api", "fixture_api", {"ZTM_ENABLE_ATTACK_FIXTURES": "1",
             "LAB_ATTACK_TOKEN": "${LAB_ATTACK_TOKEN}", "FIXTURE_DATA_IP": address(config, "data", 210),
+            "LAB_REDIS_PASSWORD": "${LAB_REDIS_PASSWORD}",
             "REDIS_HOST": address(config, "data", 41), "POSTGRES_HOST": address(config, "data", 51)})
         attach("fixture-api", "application", "eth1", 210)
         attach("fixture-api", "data", "eth2", 210)

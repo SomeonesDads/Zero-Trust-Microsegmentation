@@ -46,6 +46,7 @@ class HarnessConfig(BaseModel):
     scenario_timeout: int = Field(default=1800, ge=1, le=1800)
     simulation_samples_per_step: int = Field(default=64, ge=1, le=100000)
     identity_settle_seconds: float = Field(default=6, ge=0, le=60, allow_inf_nan=False)
+    observation_seconds: float = Field(default=10, ge=0, le=120, allow_inf_nan=False)
 
 
 def now():
@@ -435,6 +436,7 @@ class Harness:
             else:
                 for index, step in enumerate(scenario.steps):
                     execute(index, step)
+            time.sleep(self.config.observation_seconds)
             return result
         finally:
             try:

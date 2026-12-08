@@ -37,9 +37,23 @@ def pivot(backend: str) -> dict:
         client.bind((os.environ["FIXTURE_DATA_IP"], 0))
         source_port = client.getsockname()[1]
         connected = client.connect_ex((target, port)) == 0
+        application = "unavailable"
+        try:
+            if connected and backend == "redis":
+                password = os.environ["LAB_REDIS_PASSWORD"].encode()
+                client.sendall(b"*2\r\n$4\r\nAUTH\r\n$" + str(len(password)).encode() + b"\r\n" + password + b"\r\n")
+                application = "redis_auth_failed"
+                if client.recv(256).startswith(b"+OK"):
+                    client.sendall(b"*1\r\n$4\r\nPING\r\n")
+                    application = "redis_pong" if client.recv(256).startswith(b"+PONG") else "redis_ping_failed"
+            elif connected:
+                client.sendall(b"\x00\x00\x00\x08\x04\xd2\x16\x2f")  # PostgreSQL SSLRequest; no query or write.
+                application = "postgres_handshake" if client.recv(1) in (b"S", b"N") else "postgres_handshake_failed"
+        except OSError:
+            application = "protocol_error"  # Retain the actual TCP tuple even after a protocol timeout.
     return {"start": start, "end": stamp(), "source_ip": os.environ["FIXTURE_DATA_IP"],
             "source_port": source_port, "destination_ip": target, "destination_port": port,
-            "outcome": "connected" if connected else "connection_failed"}
+            "outcome": "connected" if connected else "connection_failed", "application_outcome": application}
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -45,6 +46,8 @@ class LabResources:
                  if item.name == f"clab-{self.config['name']}-{short_name}"]
         if len(found) != 1:
             raise ValueError("lab source container missing or ambiguous")
+        if found[0].netns_id == Path("/proc/self/ns/net").stat().st_ino:
+            raise ValueError("refusing namespace execution in the host network namespace")
         return found[0]
 
     def attach(self, short_name, tier, offset, *, interface="m6data", permanent=False):
@@ -101,7 +104,16 @@ class LabResources:
 
     def repair_auth(self):
         # Docker network-mode=none may lose Containerlab veths after restart.
-        self.attach("auth-1", "application", 21, interface="eth1", permanent=True)
+        item = self.attach("auth-1", "application", 21, interface="eth1", permanent=True)
+        # A crash can leave a successfully wired permanent repair in the intent
+        # journal. Promote it before generic temporary-link cleanup.
+        repaired_peers = {interface["host_veth"] for interface in item.interfaces
+            if address(self.config, "application", 21) in interface["ips"]}
+        self.state["links"] = [entry for entry in self.state["links"]
+            if not (entry.get("permanent") and entry.get("container") ==
+                    f"clab-{self.config['name']}-auth-1" and
+                    entry.get("ip") == address(self.config, "application", 21) and
+                    entry.get("host") in repaired_peers)]
         self.state["repairs"] = []
         self.save()
 
@@ -134,6 +146,8 @@ class LabResources:
         raise RuntimeError("new replica did not become ready")
 
     def close(self):
+        if not re.fullmatch(r"[0-9a-f]{32}", self.state["owner"]):
+            raise ValueError("invalid resource owner journal")
         errors = []
         if self.state["repairs"]:
             try:
@@ -142,6 +156,8 @@ class LabResources:
                 errors.append("auth restart connectivity repair failed")
         for entry in list(self.state["links"]):
             try:
+                if not re.fullmatch(r"m6h[0-9a-f]{9}", entry["host"]):
+                    raise ValueError("invalid owned interface name")
                 links = json.loads(command(["ip", "-j", "-d", "link", "show"]))
                 found = [link for link in links if link["ifname"] == entry["host"]]
                 if found:
@@ -154,10 +170,13 @@ class LabResources:
                 errors.append("owned link cleanup failed")
         for name in list(self.state["containers"]):
             try:
+                if name != f"clab-{self.config['name']}-api-m6":
+                    raise ValueError("container outside the disposable replica allow-list")
                 ids = command(["docker", "ps", "-aq", "--filter", f"name=^/{name}$"]).split()
                 if ids:
                     label = json.loads(command(["docker", "inspect", "--format", '{{json .Config.Labels}}', name]))
-                    if label.get("ztm.m6.owner") != self.state["owner"]:
+                    if (label.get("ztm.m6.owner") != self.state["owner"] or
+                            label.get("containerlab") != self.config["name"]):
                         raise ValueError("M6 replica ownership changed")
                     command(["docker", "rm", "-f", name])
                 self.state["containers"].remove(name)

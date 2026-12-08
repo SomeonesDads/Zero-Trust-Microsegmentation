@@ -27,6 +27,10 @@ PREFERENCE = 49152
 PROGRAM = Path(__file__).with_name("drop_flow.c")
 
 
+class ContainmentNotVerifiable(RuntimeError):
+    """No filter was attached because a required pre-enforcement probe failed."""
+
+
 def command(argv: list[str]) -> str:
     result = subprocess.run(argv, text=True, capture_output=True, timeout=20)
     if result.returncode:
@@ -220,9 +224,9 @@ class TcEBPFBackend(EnforcementBackend):
                 raise RuntimeError("existing policy no longer verifies; roll it back first")
             return policy.model_copy(update={"state": "applied"})
         if not self._probe(resolved["source_pid"], policy.src_ip, policy.dst_ip, policy.port):
-            raise RuntimeError("offending path is not reachable before enforcement; cannot verify containment")
+            raise ContainmentNotVerifiable("offending path is not reachable before enforcement; cannot verify containment")
         if not self._control_reachable():
-            raise RuntimeError("essential control flow is not reachable before enforcement")
+            raise ContainmentNotVerifiable("essential control flow is not reachable before enforcement")
         owner = sha256(str(self.path).encode()).hexdigest()[:12]
         output = self.path / f"ztm-{owner}-{policy.policy_id}.o"
         compile_filter(output, policy.src_ip, policy.dst_ip, policy.port, self.clang)

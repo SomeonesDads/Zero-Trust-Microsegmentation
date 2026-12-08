@@ -1,0 +1,7 @@
+{
+  "baseline_seconds": 1800,
+  "baseline_rps": 100,
+  "loads": [100, 500, 1000, 2000],
+  "trials": 10,
+  "variants": ["adaptive", "static", "suricata", "siem-emulated"]
+}

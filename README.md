@@ -1,10 +1,9 @@
-# Zero-Trust Microsegmentation — M1–M5
+# Zero-Trust Microsegmentation — M1–M7
 
-This repository contains the no-root simulation core, the 15-container Containerlab testbed, Linux live telemetry through BCC/eBPF and conntrack, and an explicitly enabled M5 tc/eBPF enforcement backend. Simulation and dry-run remain the defaults.
+This repository contains the simulation core, Containerlab testbed, Linux eBPF/conntrack telemetry, scoped tc/eBPF containment, the M6 attack harness, and the M7 experiment runner. Simulation and dry-run remain the defaults. Real two-host acceptance and production experiments must run on the prepared lab; no live results are claimed by the offline checks.
 
-- [Implemented files and features (Indonesian)](docs/IMPLEMENTASI_M2_M3_M4.md)
-- [Setup and testing tutorial (Indonesian)](docs/TESTING_M2_M3_M4.md)
-- [Implementation roadmap and effort estimates](docs/RANCANGAN_IMPLEMENTASI.md)
+- [M6/M7 setup, commands, baselines and evidence](docs/EXPERIMENTS.md)
+- [Source specification and milestone acceptance](SPECS.MD)
 
 ## Run
 
@@ -18,7 +17,7 @@ python -m app.main
 
 The simulation API can be served with `uvicorn app.main:app`. Endpoints include `/health`, `/events`, `/graph`, `/alerts`, `/policies`, `/agent-status`, `/telemetry-health`, `/scores`, and `/policy-audit`. Use `python -m scripts.offline_smoke` to test capture generation, held-out calibration, model persistence, and replay without Linux privileges.
 
-Simulator, replay, and live sources share one async telemetry interface. NetworkX maintains service and instance graphs. Isolation Forest uses bounded windows and independent baseline calibration. JSONL artifacts preserve scores and policy lifecycle audits. Kubernetes NetworkPolicy output remains an artifact requiring further baseline implementation.
+Simulator, replay, and live sources share one async telemetry interface. NetworkX maintains service and instance graphs. Isolation Forest uses bounded windows and independent baseline calibration. JSONL artifacts preserve scores and policy lifecycle audits. The static comparison generates NetworkPolicy artifacts and applies their fixed IPv4/TCP allow-list projection with lab tc/eBPF filters.
 
 ## Environment verification
 
@@ -77,4 +76,19 @@ sudo env ZTM_M5_LINUX_LAB=1 .venv/bin/python -m pytest -q tests/test_m5_linux.py
 This test checks same-bridge blocking, continued benign connectivity, restored traffic after rollback, and preservation of existing filters. Offline tests exercise the C packet matcher natively, compile the actual eBPF ELF object, and test policy/configuration, ownership, partial failures, recovery, and API controls using mocked kernel commands. Real kernel loading and packet blocking remain unverified until the opt-in test passes on the target host.
 
 Implementation references: [iproute2 tc-bpf](https://man7.org/linux/man-pages/man8/tc-bpf.8.html), [iproute2 BPF filter JSON/ownership fields](https://github.com/iproute2/iproute2/blob/main/tc/f_bpf.c), and [kernel tc return-code definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/pkt_cls.h).
+
+## M7: reproducible experiments
+
+The default matrix uses a 30-minute benign baseline, A01–A20 plus N01–N03, four load levels (100/500/1,000/2,000 requested HTTP requests/s), ten repetitions, and adaptive/static/Suricata/SIEM-emulation variants: 3,680 trials. The SIEM emulation ships events with at least 60 seconds of delay. Runs record requested and achieved HTTP throughput separately from connection-event rates, clock validity, telemetry loss, calibrated threshold, seeds, software versions and code/model/config hashes.
+
+Start with a read-only plan or a small synthetic rehearsal:
+
+```bash
+python -m app.experiments.runner plan
+python -m app.experiments.runner baseline --config configs/experiments-dev.json --output data/m7-dev-baseline
+python -m app.experiments.runner sweep --config configs/experiments-dev.json \
+  --baseline data/m7-dev-baseline --output data/m7-dev-sweep
+```
+
+The rehearsal trains the detector and exercises dry-run comparisons. It generates Suricata configuration without running the IDS, records no measured RPS or containment latency, and keeps synthetic manifests separate from real-testbed data. See [the experiment guide](docs/EXPERIMENTS.md) for live setup, explicit attack/enforcement gates, crash recovery and opt-in acceptance tests. M8 analysis/reporting and the LangGraph adapter remain subsequent work.
 
