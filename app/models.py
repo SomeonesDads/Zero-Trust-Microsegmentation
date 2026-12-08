@@ -84,6 +84,8 @@ class Finding(BaseModel):
     attribution: str = "resolved"
     src_container_id: str | None = None
     dst_container_id: str | None = None
+    src_ip: str | None = None
+    dst_ip: str | None = None
 
 
 class Policy(BaseModel):
@@ -99,6 +101,8 @@ class Policy(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     src_container_id: str | None = None
     dst_container_id: str | None = None
+    src_ip: str | None = None
+    dst_ip: str | None = None
 
 
 def jsonable(value: Any) -> Any:

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from typing import Literal
-from fastapi import APIRouter, Request, Query, Response
+from fastapi import APIRouter, Request, Query, Response, Header, HTTPException
+import secrets
 
 router = APIRouter()
 
@@ -44,14 +45,40 @@ async def alerts(request: Request, limit: int = Query(1000, ge=1, le=10000)) -> 
 
 @router.get("/policies")
 async def policies(request: Request) -> list[dict]:
-    return [p.model_dump(mode="json") for p in request.app.state.orchestrator.enforcer.policies.values()]
+    return [p.model_dump(mode="json") for p in list(request.app.state.orchestrator.enforcer.policies.values())]
+
+
+async def change_policy(request: Request, policy_id: str, action: str, authorization: str | None) -> dict:
+    state = request.app.state.orchestrator
+    token = request.app.state.control_token
+    if not token or not authorization or not secrets.compare_digest(authorization, "Bearer " + token):
+        raise HTTPException(401, "policy controls require the configured bearer token")
+    if state.enforcer.mode == "dry-run" or state.status != "running":
+        raise HTTPException(409, "policy changes require a running live enforcement pipeline")
+    try:
+        policy = await state.policy_action(action, policy_id)
+        return policy.model_dump(mode="json")
+    except KeyError:
+        raise HTTPException(404, "unknown policy")
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error))
+
+
+@router.post("/policies/{policy_id}/approve")
+async def approve_policy(request: Request, policy_id: str, authorization: str | None = Header(default=None)) -> dict:
+    return await change_policy(request, policy_id, "approve", authorization)
+
+
+@router.post("/policies/{policy_id}/rollback")
+async def rollback_policy(request: Request, policy_id: str, authorization: str | None = Header(default=None)) -> dict:
+    return await change_policy(request, policy_id, "rollback", authorization)
 
 
 @router.get("/agent-status")
 async def agent_status(request: Request) -> dict:
     state = request.app.state.orchestrator
     return {"graph_observer": state.status, "threat_analysis": state.status,
-            "enforcement": state.enforcer.mode, "error": state.error}
+            "enforcement": state.enforcer.mode, "backend": state.enforcer.backend.name, "error": state.error}
 
 
 @router.get("/telemetry-health")

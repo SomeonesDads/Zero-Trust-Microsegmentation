@@ -23,8 +23,15 @@ class SimulationConfig(BaseModel):
 
 
 class RuntimeConfig(SimulationConfig):
-    """M2-M4 always propose policies; real packet enforcement belongs to M5."""
+    """Real enforcement requires live telemetry and explicit configuration."""
 
+    enforcement_mode: Literal["dry-run", "manual-approve", "auto-approve"] = "dry-run"
+    enforcement_backend: Literal["simulated", "tc-ebpf"] = "simulated"
+    enable_real_enforcement: bool = False
+    enforcement_state_dir: str | None = None
+    enforcement_control: "ControlProbe | None" = None
+    enforcement_token_env: str = "ZTM_ENFORCEMENT_TOKEN"
+    enforcement_clang: str = "clang"
     source: Literal["simulator", "replay", "live"] = "simulator"
     replay_path: str | None = None
     model_path: str | None = None
@@ -47,4 +54,26 @@ class RuntimeConfig(SimulationConfig):
             raise ValueError("live/replay require a model trained with app.training")
         if self.source != "simulator" and not self.output_dir:
             raise ValueError("live/replay require output_dir for audit and telemetry")
+        real = self.enforcement_backend == "tc-ebpf"
+        if self.enable_real_enforcement != real:
+            raise ValueError("tc-ebpf requires enable_real_enforcement=true")
+        if real and (self.source != "live" or self.enforcement_mode == "dry-run"):
+            raise ValueError("tc-ebpf requires live telemetry and an approval mode")
+        if real and (not self.enforcement_state_dir or not self.enforcement_control):
+            raise ValueError("tc-ebpf requires enforcement_state_dir and enforcement_control")
+        if not real and self.enforcement_mode != "dry-run":
+            raise ValueError("runtime approval modes require the explicit tc-ebpf backend")
         return self
+
+
+class ControlProbe(BaseModel):
+    """An essential, known-reachable lab connection to preserve during mitigation."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_container: str
+    source_ip: str
+    destination_ip: str
+    port: int = Field(ge=1, le=65535)
+
+
+RuntimeConfig.model_rebuild()

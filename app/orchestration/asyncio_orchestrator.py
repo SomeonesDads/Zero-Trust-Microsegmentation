@@ -21,7 +21,8 @@ class Orchestrator:
         self.source = source
         self.observer = observer or GraphObserver(retention)
         self.detector = detector or IsolationForestDetector()
-        self.enforcer = enforcer or DryRunEnforcer()
+        self.enforcer = enforcer or DryRunEnforcer(store=store)
+        self.policy_lock = asyncio.Lock()
         self.events = deque(maxlen=retention)
         self.alerts = deque(maxlen=retention)
         self.scores = deque(maxlen=retention)
@@ -31,6 +32,13 @@ class Orchestrator:
                         "last_queue_wait_seconds": 0.0, "last_inference_seconds": 0.0}
         self.status = "idle"
         self.error: str | None = None
+
+    async def policy_action(self, action: str, argument):
+        """Serialize kernel mutations; finish an in-flight action on cancellation."""
+        async with self.policy_lock:
+            if action in {"approve", "rollback"} and self.status != "running":
+                raise ValueError("policy changes require a running pipeline")
+            return await store_call(getattr(self.enforcer, action), argument)
 
     async def run(self) -> None:
         if self.status == "running":
@@ -79,13 +87,7 @@ class Orchestrator:
                     if finding.attribution != "resolved":
                         self.metrics["unresolved_policy_skipped"] += 1
                         continue
-                    previous = len(self.enforcer.audit)
-                    policy = self.enforcer.propose(finding)
-                    if self.store:
-                        if len(self.enforcer.audit) > previous:
-                            await store_call(self.store.append, "policies", policy)
-                        for entry in self.enforcer.audit[previous:]:
-                            await store_call(self.store.append, "audit", entry)
+                    await self.policy_action("propose", finding)
                     if len(self.enforcer.policies) > self.retention and self.enforcer.mode == "dry-run":
                         del self.enforcer.policies[next(iter(self.enforcer.policies))]
                     del self.enforcer.audit[:-self.retention]
@@ -106,9 +108,16 @@ class Orchestrator:
             for task in tasks:
                 with suppress(asyncio.CancelledError, Exception):
                     await task
-            if self.store:
-                await store_call(self.store.summary, "summary", {
-                    "status": self.status, "error": self.error, "metrics": self.metrics,
-                    "rotations": self.store.rotations, "mode": self.enforcer.mode,
-                    "queue_unconsumed": queue.qsize(), "duplicates": self.observer.duplicates})
-                self.store.close()
+            try:
+                async with self.policy_lock:
+                    await store_call(self.enforcer.close)
+            except Exception as error:
+                self.status, self.error = "failed", f"enforcement cleanup failed: {error}"
+                raise
+            finally:
+                if self.store:
+                    await store_call(self.store.summary, "summary", {
+                        "status": self.status, "error": self.error, "metrics": self.metrics,
+                        "rotations": self.store.rotations, "mode": self.enforcer.mode,
+                        "queue_unconsumed": queue.qsize(), "duplicates": self.observer.duplicates})
+                    self.store.close()

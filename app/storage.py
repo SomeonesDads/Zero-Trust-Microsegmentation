@@ -5,6 +5,7 @@ import json
 import asyncio
 from pathlib import Path
 import threading
+import os
 from typing import Any
 
 
@@ -72,6 +73,12 @@ class RunStore:
                 handle.close()
             self.handles.clear()
             self._closed = True
+
+    def sync(self) -> None:
+        """Persist enforcement transitions before changing kernel state."""
+        with self._lock:
+            for handle in self.handles.values():
+                os.fsync(handle.fileno())
 
 
 def read_events(path: str | Path):

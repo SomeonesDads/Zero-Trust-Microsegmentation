@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+import time
 
 from app.models import Finding, NetworkEvent, Policy
 
@@ -9,9 +10,20 @@ from app.models import Finding, NetworkEvent, Policy
 class EnforcementBackend:
     """In-memory tc/eBPF boundary for simulation, never a kernel attachment."""
     name = "tc-ebpf-simulated"
+    real = False
 
     def __init__(self) -> None:
         self.active: dict[str, Policy] = {}
+        self.evidence: dict[str, dict] = {}
+
+    def start(self) -> None:
+        pass
+
+    def validate(self, policy: Policy) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
 
     def apply(self, policy: Policy) -> Policy:
         applied = policy.model_copy(update={"state": "applied"})
@@ -38,10 +50,15 @@ class EnforcementBackend:
 
 
 class DryRunEnforcer:
-    def __init__(self, mode: str = "dry-run", backend: EnforcementBackend | None = None) -> None:
+    """Shared policy agent; the historical name retains M1 client compatibility."""
+
+    def __init__(self, mode: str = "dry-run", backend: EnforcementBackend | None = None, store=None) -> None:
         if mode not in {"dry-run", "manual-approve", "auto-approve"}:
             raise ValueError("unsupported enforcement mode")
         self.mode, self.backend = mode, backend or EnforcementBackend()
+        if mode == "dry-run" and self.backend.real:
+            raise ValueError("dry-run cannot use a real enforcement backend")
+        self.store = store
         self.policies: dict[str, Policy] = {}
         self.audit: list[dict] = []
 
@@ -52,14 +69,15 @@ class DryRunEnforcer:
         destination = finding.dst_container or finding.destination
         if not source or not destination or source == destination:
             raise ValueError("a policy requires distinct, identified source and destination")
-        key = f"{finding.src_container_id or source}|{finding.dst_container_id or destination}|{finding.dst_port}|{finding.protocol}|scoped"
+        key = f"{finding.src_container_id or source}|{finding.dst_container_id or destination}|{finding.dst_port}|{finding.protocol}|{finding.src_ip}|{finding.dst_ip}|scoped"
         policy_id = sha256(key.encode()).hexdigest()[:16]
         if policy_id in self.policies:
             return self.policies[policy_id]
         policy = Policy(policy_id=policy_id, source=source, destination=destination,
                         port=finding.dst_port, protocol=finding.protocol,
                         mode=self.mode, reason=finding.explanation,
-                        src_container_id=finding.src_container_id, dst_container_id=finding.dst_container_id)
+                        src_container_id=finding.src_container_id, dst_container_id=finding.dst_container_id,
+                        src_ip=finding.src_ip, dst_ip=finding.dst_ip)
         self.policies[policy_id] = policy
         self._audit(policy, "proposed")
         if self.mode == "auto-approve":
@@ -74,30 +92,69 @@ class DryRunEnforcer:
             return policy
         if policy.state != "proposed":
             raise ValueError("only proposed policies can be approved")
-        for state in ("validated", "approved"):
-            policy = policy.model_copy(update={"state": state})
+        try:
+            self.backend.validate(policy)
+            for state in ("validated", "approved"):
+                policy = policy.model_copy(update={"state": state})
+                self.policies[policy_id] = policy
+                self._audit(policy, state)
+            policy = self.backend.apply(policy)
             self.policies[policy_id] = policy
-            self._audit(policy, state)
-        policy = self.backend.apply(policy)
-        self.policies[policy_id] = policy
-        self._audit(policy, "applied")
-        if not self.backend.verify(policy):
-            self.rollback(policy_id)
-            raise RuntimeError("simulated enforcement verification failed")
-        policy = policy.model_copy(update={"state": "verified"})
-        self.policies[policy_id] = policy
-        self._audit(policy, "verified")
-        return policy
+            self._audit(policy, "applied")
+            if not self.backend.verify(policy):
+                raise RuntimeError("enforcement verification failed")
+            policy = policy.model_copy(update={"state": "verified"})
+            self.policies[policy_id] = policy
+            self._audit(policy, "verified")
+            return policy
+        except Exception as error:
+            try:
+                if policy_id in self.backend.active:
+                    self.rollback(policy_id)
+                elif policy.state != "applied":
+                    self.policies[policy_id] = policy.model_copy(update={"state": "failed"})
+            finally:
+                self._audit(self.policies[policy_id], "failed", str(error))
+            raise
 
     def rollback(self, policy_id: str) -> Policy:
         policy = self.policies[policy_id]
         if policy.state == "rolled_back":
             return policy
-        policy = self.backend.rollback(policy)
+        try:
+            policy = self.backend.rollback(policy)
+        except Exception as error:
+            self._audit(policy, "rollback_failed", str(error))
+            raise
         self.policies[policy_id] = policy
         self._audit(policy, "rolled_back")
         return policy
 
-    def _audit(self, policy: Policy, transition: str) -> None:
-        self.audit.append({"timestamp": datetime.now(timezone.utc).isoformat(), "policy_id": policy.policy_id,
-                           "transition": transition, "backend": self.backend.name, "mode": self.mode})
+    def close(self) -> None:
+        if self.backend.real:
+            errors = []
+            try:
+                for policy_id in list(self.backend.active):
+                    try:
+                        self.rollback(policy_id)
+                    except Exception as error:
+                        errors.append(str(error))
+            finally:
+                self.backend.close()
+            if errors:
+                raise RuntimeError("enforcement rollback verification failed: " + "; ".join(errors))
+
+    def _audit(self, policy: Policy, transition: str, error: str | None = None) -> None:
+        entry = {"timestamp": datetime.now(timezone.utc).isoformat(), "timestamp_mono": time.monotonic(),
+                 "policy_id": policy.policy_id, "transition": transition,
+                 "backend": self.backend.name, "mode": self.mode}
+        if error:
+            entry["error"] = error
+        if evidence := self.backend.evidence.get(policy.policy_id):
+            entry["verification"] = dict(evidence)
+        self.audit.append(entry)
+        if self.store:
+            self.store.append("policies", policy)
+            self.store.append("audit", entry)
+            if self.backend.real:
+                self.store.sync()

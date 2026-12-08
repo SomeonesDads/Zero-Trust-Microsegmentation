@@ -31,5 +31,5 @@ asyncio_default_fixture_loop_scope = "function"
 include = ["app*", "lab*"]
 
 [tool.setuptools.package-data]
-app = ["telemetry/collector/*.c", "telemetry/collector/*.py"]
+app = ["telemetry/collector/*.c", "telemetry/collector/*.py", "policies/*.c"]
 

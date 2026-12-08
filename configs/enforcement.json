@@ -1,0 +1,18 @@
+{
+  "source": "live",
+  "model_path": "data/models/baseline.json",
+  "lab_config": "configs/lab.json",
+  "output_dir": "data/runs/enforcement-001",
+  "collector_python": "/usr/bin/python3",
+  "conntrack": true,
+  "enforcement_mode": "manual-approve",
+  "enforcement_backend": "tc-ebpf",
+  "enable_real_enforcement": true,
+  "enforcement_state_dir": "data/enforcement",
+  "enforcement_control": {
+    "source_container": "clab-ztm-api-1",
+    "source_ip": "10.77.30.31",
+    "destination_ip": "10.77.30.204",
+    "port": 8080
+  }
+}

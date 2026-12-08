@@ -1,6 +1,6 @@
-# Zero-Trust Microsegmentation — M2–M4
+# Zero-Trust Microsegmentation — M1–M5
 
-This repository contains the no-root simulation core, the 15-container Containerlab testbed, and Linux live telemetry through BCC/eBPF and conntrack. The M4 agents generate dry-run policies; real tc/eBPF enforcement belongs to M5.
+This repository contains the no-root simulation core, the 15-container Containerlab testbed, Linux live telemetry through BCC/eBPF and conntrack, and an explicitly enabled M5 tc/eBPF enforcement backend. Simulation and dry-run remain the defaults.
 
 - [Implemented files and features (Indonesian)](docs/IMPLEMENTASI_M2_M3_M4.md)
 - [Setup and testing tutorial (Indonesian)](docs/TESTING_M2_M3_M4.md)
@@ -18,7 +18,7 @@ python -m app.main
 
 The simulation API can be served with `uvicorn app.main:app`. Endpoints include `/health`, `/events`, `/graph`, `/alerts`, `/policies`, `/agent-status`, `/telemetry-health`, `/scores`, and `/policy-audit`. Use `python -m scripts.offline_smoke` to test capture generation, held-out calibration, model persistence, and replay without Linux privileges.
 
-Simulator, replay, and live sources share one async telemetry interface. NetworkX maintains service and instance graphs. Isolation Forest uses bounded windows and independent baseline calibration. JSONL artifacts preserve scores and proposed-policy audits. The enforcement backend remains simulated; Kubernetes NetworkPolicy output remains an artifact requiring further baseline implementation.
+Simulator, replay, and live sources share one async telemetry interface. NetworkX maintains service and instance graphs. Isolation Forest uses bounded windows and independent baseline calibration. JSONL artifacts preserve scores and policy lifecycle audits. Kubernetes NetworkPolicy output remains an artifact requiring further baseline implementation.
 
 ## Environment verification
 
@@ -26,5 +26,55 @@ The M2–M4 development session ran offline tests on Windows with Python 3.10.5.
 
 ## Safety and limitations
 
-Simulation remains the default. The lab CLI can deploy containers, configure owned bridges/firewall tables with explicit apply commands, and open allow-listed lab test connections. Live telemetry requires Linux, BCC, kernel support, and privileges; see the tutorial. It never applies packet-blocking policies. All outputs distinguish simulator/replay/live sources. Linux kernel attachment and two-host deployment need acceptance testing on the target hardware; offline tests alone do not establish those results.
+Simulation remains the default. The lab CLI can deploy containers, configure owned bridges/firewall tables with explicit apply commands, and open allow-listed lab test connections. Live telemetry requires Linux, BCC, kernel support, and privileges. Packet blocking requires the explicit M5 configuration below. All outputs distinguish simulator/replay/live sources. Linux kernel attachment and two-host deployment need acceptance testing on the target hardware; offline tests alone do not establish those results.
+
+## M5: scoped tc/eBPF containment
+
+M5 attaches a direct-action BPF classifier to **both ingress and egress of the source container's host-side veth** using `clsact`. It drops IPv4/TCP traffic matching the source IP, destination IP, and destination port, including the reverse path. Traffic between containers on the same bridge traverses these veth hooks. Other ports, addresses, protocols, and ARP continue through the remaining tc filters (`TC_ACT_UNSPEC`). This implements the spec's offending-flow quarantine option; it does not isolate every path of a container. IPv6 and VLAN-tagged Ethernet frames are outside this backend's current scope. Non-initial IP fragments pass; dropping the matching initial fragment prevents reassembly of the blocked flow.
+
+The backend resolves fresh Containerlab identities, checks runtime generations and reciprocal veth indexes, and restricts all probes and policies to the configured lab subnets. A policy requires an exact port and both container IDs/IPs. Ambiguous or stale attribution is rejected. Runtime approval modes cannot use simulator or replay input.
+
+Every `verified` transition requires owned filters on both hooks, a failed TCP connection from the source, a successful local connection at the destination (so a stopped service cannot count as containment), and a successful configured benign control connection. The offending and control paths must be reachable before attachment. Policies for closed/unreachable ports are rejected because containment could not be verified. Probes make TCP connections without application payloads; they appear in telemetry. Choose a control flow representing an essential reachable lab path; the backend refuses to block that flow.
+
+On the Linux lab host, install clang with its BPF target, Linux development headers (`linux-libc-dev`), iproute2 with BPF ELF/libbpf support, Docker, and util-linux (`nsenter`), in addition to the live telemetry prerequisites. Run the controller as root on the host so it can enter network namespaces, inspect Docker, load BPF, and administer tc. The underlying operations require `CAP_NET_ADMIN`, `CAP_BPF`/`CAP_PERFMON` (or legacy `CAP_SYS_ADMIN`) and namespace-entry privileges; this implementation intentionally requires root. The default controller container remains a simulation container.
+
+1. Deploy and validate M2/M3 on the isolated lab. Capture benign traffic and train a real model:
+
+   ```bash
+   sudo .venv/bin/python -m app.telemetry.live --duration 300 --output data/baseline-m5
+   sudo .venv/bin/python -m app.training --capture data/baseline-m5 --output data/models/baseline.json
+   ```
+
+2. Review `configs/enforcement.json`. Its control flow is `api-1 → decoy-4:8080`; replace it with your essential lab flow if needed. Use a new `output_dir` for every run and retain the same private `enforcement_state_dir` across restarts. The example uses `manual-approve`. Use `auto-approve` explicitly for automated experiments.
+
+3. Set a bearer token and start a **single controller worker** bound to localhost:
+
+   ```bash
+   export ZTM_ENFORCEMENT_TOKEN="$(openssl rand -hex 32)"
+   sudo --preserve-env=ZTM_ENFORCEMENT_TOKEN env ZTM_CONFIG=configs/enforcement.json \
+     .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+
+4. Read `/policies`, then approve or roll back a returned policy ID:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $ZTM_ENFORCEMENT_TOKEN" \
+     http://127.0.0.1:8000/policies/POLICY_ID/approve
+   curl -X POST -H "Authorization: Bearer $ZTM_ENFORCEMENT_TOKEN" \
+     http://127.0.0.1:8000/policies/POLICY_ID/rollback
+   ```
+
+`/policy-audit` and the run's `audit.jsonl` record each lifecycle transition with wall/monotonic timestamps and verification evidence, including failures. Approvals and rollbacks run off the event loop and serialize with automated enforcement. Graceful exit rolls back active filters. A locked, fsynced journal records attachment intent before mutation and program IDs/tags afterward. After a crash, restart with the **same state directory** to remove surviving owned filters before processing new events. Recovery actions are recorded in `recovery-audit.jsonl`. An ownership mismatch stops recovery and preserves the journal for inspection. A hard crash can leave blocking filters until recovery runs.
+
+No command flushes filters or replaces qdiscs. Rollback removes only exact owned filter handles and verifies their absence and restored traffic when the original containers remain available. Empty clsact qdiscs are retained to preserve filters another process may attach. Existing earlier tc rules can affect classification; the TCP verification must succeed before containment is reported.
+
+Run offline checks with `python -m pytest -q`. On an **already deployed** isolated Linux lab, run the M5 acceptance test explicitly:
+
+```bash
+sudo env ZTM_M5_LINUX_LAB=1 .venv/bin/python -m pytest -q tests/test_m5_linux.py
+```
+
+This test checks same-bridge blocking, continued benign connectivity, restored traffic after rollback, and preservation of existing filters. Offline tests exercise the C packet matcher natively, compile the actual eBPF ELF object, and test policy/configuration, ownership, partial failures, recovery, and API controls using mocked kernel commands. Real kernel loading and packet blocking remain unverified until the opt-in test passes on the target host.
+
+Implementation references: [iproute2 tc-bpf](https://man7.org/linux/man-pages/man8/tc-bpf.8.html), [iproute2 BPF filter JSON/ownership fields](https://github.com/iproute2/iproute2/blob/main/tc/f_bpf.c), and [kernel tc return-code definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/pkt_cls.h).
 

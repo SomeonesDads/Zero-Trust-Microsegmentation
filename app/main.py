@@ -14,10 +14,11 @@ from app.config import RuntimeConfig
 from app.detection.isolation_forest import IsolationForestDetector
 from app.orchestration.asyncio_orchestrator import Orchestrator
 from app.policies.enforcement import DryRunEnforcer
+from app.policies.tc_ebpf import TcEBPFBackend
 from app.telemetry.simulator import SimulatorSource, baseline_events, synthetic_events
 from app.telemetry.replay import ReplaySource
 from app.telemetry.live import LiveSource
-from app.storage import RunStore
+from app.storage import RunStore, store_call
 from datetime import datetime, timezone
 from hashlib import sha256
 import platform
@@ -35,6 +36,9 @@ def build_app(config_path: str | Path | None = None) -> FastAPI:
     if config.source == "live" and ("ebpf" not in detector.metadata.get("sources", []) or
                                     "simulator" in detector.metadata.get("sources", [])):
         raise ValueError("live mode requires a real benign capture, not a simulator-trained model")
+    control_token = os.environ.get(config.enforcement_token_env)
+    if config.enable_real_enforcement and not control_token:
+        raise ValueError(f"set {config.enforcement_token_env} for authenticated policy controls")
     store = None
     if config.output_dir:
         path = Path(config.output_dir)
@@ -48,19 +52,33 @@ def build_app(config_path: str | Path | None = None) -> FastAPI:
     else:
         source = LiveSource(config.lab_config, config.collector_python, config.conntrack,
             config.queue_size, config.identity_refresh_seconds, config.duration_seconds, store)
-    orchestrator = Orchestrator(source, detector=detector, enforcer=DryRunEnforcer(),
+    backend = (TcEBPFBackend(config.enforcement_state_dir, config.enforcement_control,
+                            config.lab_config, config.enforcement_clang)
+               if config.enable_real_enforcement else None)
+    enforcer = DryRunEnforcer(config.enforcement_mode, backend, store)
+    orchestrator = Orchestrator(source, detector=detector, enforcer=enforcer,
                                queue_size=config.queue_size, retention=config.retention, store=store)
 
     async def prepare() -> None:
-        if not config.model_path:
-            await asyncio.to_thread(detector.fit_events, baseline_events(config.seed, config.baseline_events))
-        if store:
-            store.summary("manifest", {"started": datetime.now(timezone.utc).isoformat(),
-                "config": config.model_dump(), "config_sha256": sha256(config.model_dump_json().encode()).hexdigest(),
-                "source": config.source, "mode": "dry-run", "python": platform.python_version(),
-                "platform": platform.platform(), "threshold": detector.threshold,
-                "model_sha256": sha256(Path(config.model_path).read_bytes()).hexdigest() if config.model_path else None,
-                "training": detector.metadata})
+        try:
+            if not config.model_path:
+                await asyncio.to_thread(detector.fit_events, baseline_events(config.seed, config.baseline_events))
+            await store_call(enforcer.backend.start)
+            if store:
+                store.summary("manifest", {"started": datetime.now(timezone.utc).isoformat(),
+                    "config": config.model_dump(), "config_sha256": sha256(config.model_dump_json().encode()).hexdigest(),
+                    "source": config.source, "mode": enforcer.mode, "backend": enforcer.backend.name,
+                    "python": platform.python_version(),
+                    "platform": platform.platform(), "threshold": detector.threshold,
+                    "model_sha256": sha256(Path(config.model_path).read_bytes()).hexdigest() if config.model_path else None,
+                    "training": detector.metadata})
+        except BaseException:
+            try:
+                await store_call(enforcer.close)
+            finally:
+                if store:
+                    store.close()
+            raise
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -77,6 +95,7 @@ def build_app(config_path: str | Path | None = None) -> FastAPI:
     application.state.orchestrator = orchestrator
     application.state.config = config
     application.state.prepare = prepare
+    application.state.control_token = control_token
     application.include_router(router)
     return application
 
@@ -85,7 +104,7 @@ app = build_app()
 
 
 def run() -> None:
-    parser = argparse.ArgumentParser(description="Run simulator/replay/live telemetry with dry-run policies.")
+    parser = argparse.ArgumentParser(description="Run telemetry and explicitly configured policy enforcement.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
 

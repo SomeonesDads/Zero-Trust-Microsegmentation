@@ -198,4 +198,5 @@ class IsolationForestDetector:
                        event_id=event.stable_id(), timestamp_mono=event.timestamp_mono,
                        attribution=event.attribution,
                        src_container_id=event.src_container_id, dst_container_id=event.dst_container_id,
+                       src_ip=event.src_ip, dst_ip=event.dst_ip,
                        explanation="Isolation Forest score exceeded the calibrated baseline threshold")
