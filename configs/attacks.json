@@ -1,0 +1,13 @@
+{
+  "lab_config": "configs/lab-m6.json",
+  "seed": 7,
+  "host2_user": "root",
+  "host2_python": "/usr/bin/python3",
+  "host2_worker": "/opt/ztm/app/experiments/worker.py",
+  "host2_interface": "lab0",
+  "connect_timeout": 0.3,
+  "max_workers": 32,
+  "max_actions": 100000,
+  "scenario_timeout": 1800,
+  "simulation_samples_per_step": 64
+}

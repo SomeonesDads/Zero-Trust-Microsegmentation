@@ -42,13 +42,18 @@ def rules(config: dict, interface: str) -> str:
     bridges = ", ".join('"' + name + '"' for name in config["bridges"].values())
     subnets = ", ".join(config[key] for key in ("frontend_subnet", "application_subnet", "data_subnet"))
     same_bridge = "\n".join(f'        iifname "{name}" oifname "{name}" accept' for name in config["bridges"].values())
+    ssh_rules = ""
+    if config.get("attack_fixtures") is True:
+        ssh = str(ipaddress.ip_network(config["frontend_subnet"])[210])
+        ssh_rules = (f'        iifname "{interface}" ip saddr {config["host2_ip"]} ip daddr {ssh} tcp dport 2222 accept\n'
+                     f'        oifname "{interface}" ip saddr {ssh} ip daddr {config["host2_ip"]} tcp sport 2222 ct state established,related accept\n')
     return f'''table inet {TABLE} {{
     comment "{OWNER}"
     chain forward {{
         type filter hook forward priority -200; policy accept;
         iifname "{interface}" ip saddr {config["host2_ip"]} ip daddr {{ {fronts} }} tcp dport 8080 accept
         oifname "{interface}" ip saddr {{ {fronts} }} ip daddr {config["host2_ip"]} tcp sport 8080 ct state established,related accept
-        iifname "{interface}" ip daddr {{ {subnets} }} drop
+{ssh_rules}        iifname "{interface}" ip daddr {{ {subnets} }} drop
         oifname "{interface}" ip saddr {{ {subnets} }} drop
 {same_bridge}
         iifname {{ {bridges} }} drop

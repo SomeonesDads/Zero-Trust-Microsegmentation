@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, build_opener, ProxyHandler
 
 from lab.network import cleanup, prepare, run, validate_interface
-from lab.topology import DEFAULT_CONFIG, ROOT, SECRET_KEYS, build_topology, load_config, render
+from lab.topology import DEFAULT_CONFIG, ROOT, SECRET_KEYS, FIXTURE_SECRET_KEYS, build_topology, load_config, render
 from lab.validation import clock_status, host2_isolation, connection_probe
 
 DEFAULT_OUTPUT = ROOT / "data" / "lab"
@@ -70,7 +70,7 @@ def environment(path: Path, required: tuple[str, ...] = SECRET_KEYS) -> dict[str
         for line in path.read_text().splitlines():
             if line.strip() and not line.lstrip().startswith("#"):
                 name, value = line.split("=", 1)
-                if name not in SECRET_KEYS or not value.strip():
+                if name not in SECRET_KEYS + FIXTURE_SECRET_KEYS or not value.strip():
                     raise ValueError("unexpected or empty lab environment entry")
                 env.setdefault(name, value.strip())
     missing = [key for key in required if not env.get(key)]
@@ -79,11 +79,11 @@ def environment(path: Path, required: tuple[str, ...] = SECRET_KEYS) -> dict[str
     return env
 
 
-def make_secrets(path: Path) -> dict:
+def make_secrets(path: Path, keys: tuple[str, ...] = SECRET_KEYS) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as file:
-        for key in SECRET_KEYS:
+        for key in keys:
             file.write(key + "=" + ("shopper" if key == "SHOP_USERNAME" else secrets.token_hex(32)) + "\n")
     return {"environment_file": str(path), "mode": "0600"}
 
@@ -222,9 +222,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "connection-probe":
             result = connection_probe(config, args.count)
         elif args.command == "secrets":
-            result = make_secrets(env_path)
+            keys = SECRET_KEYS + FIXTURE_SECRET_KEYS if config.get("attack_fixtures") is True else SECRET_KEYS
+            result = make_secrets(env_path, keys)
         elif args.command == "render":
-            result = {"topology": str(render(config, args.output)), "containers": 15}
+            result = {"topology": str(render(config, args.output)), "containers": config["container_count"]}
         elif args.command == "prepare":
             if args.apply:
                 require_host_prerequisites()
@@ -234,13 +235,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "host2-route":
             result = host2_route(config, args.interface, args.apply)
         elif args.command == "build":
-            for role in IMAGES:
+            images = IMAGES + ("fixture_api", "fixture_ssh") if config.get("attack_fixtures") is True else IMAGES
+            for role in images:
                 dockerfile = "Dockerfile" if role == "controller" else f"services/{role}/Dockerfile"
                 subprocess.run(["docker", "build", "-t", f"ztm-{role}:m2", "-f", dockerfile, "."],
                                cwd=ROOT, check=True)
-            result = {"images": list(IMAGES)}
+            result = {"images": list(images)}
         elif args.command in ("deploy", "destroy"):
-            env = environment(env_path)
+            keys = SECRET_KEYS + FIXTURE_SECRET_KEYS if config.get("attack_fixtures") is True else SECRET_KEYS
+            env = environment(env_path, keys)
             if args.command == "deploy" and not state_path.exists():
                 raise RuntimeError("run prepare --apply before deployment")
             topology = render(config, args.output)

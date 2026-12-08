@@ -9,13 +9,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "configs" / "lab.json"
 SECRET_KEYS = ("LAB_APP_SECRET", "LAB_POSTGRES_PASSWORD", "LAB_REDIS_PASSWORD",
                "SHOP_USERNAME", "SHOP_PASSWORD")
+FIXTURE_SECRET_KEYS = ("LAB_ATTACK_TOKEN", "LAB_SSH_PASSWORD")
 PRIVATE = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> dict:
     config = json.loads(path.read_text())
-    if config["name"] != "ztm" or config["container_count"] != 15:
-        raise ValueError("this topology requires lab name ztm and 15 containers")
+    expected_count = 17 if config.get("attack_fixtures") is True else 15
+    if config["name"] != "ztm" or config["container_count"] != expected_count:
+        raise ValueError("topology requires lab name ztm and 15 containers (17 with explicit M6 fixtures)")
     networks = [ipaddress.ip_network(config[key]) for key in
                 ("link_subnet", "frontend_subnet", "application_subnet", "data_subnet")]
     if networks[0].prefixlen != 30 or any(net.prefixlen != 24 for net in networks[1:]):
@@ -102,6 +104,17 @@ def build_topology(config: dict, web_config: str = "../services/web/nginx.conf")
         name = f"decoy-{index}"
         node(name, "decoy", {"SERVICE_NAME": name})
         attach(name, "application" if index <= 2 else "data", "eth1", 200 + index)
+
+    if config.get("attack_fixtures") is True:
+        node("fixture-api", "fixture_api", {"ZTM_ENABLE_ATTACK_FIXTURES": "1",
+            "LAB_ATTACK_TOKEN": "${LAB_ATTACK_TOKEN}", "FIXTURE_DATA_IP": address(config, "data", 210),
+            "REDIS_HOST": address(config, "data", 41), "POSTGRES_HOST": address(config, "data", 51)})
+        attach("fixture-api", "application", "eth1", 210)
+        attach("fixture-api", "data", "eth2", 210)
+        node("fixture-ssh", "fixture_ssh", {"ZTM_ENABLE_ATTACK_FIXTURES": "1", "LAB_SSH_PASSWORD": "${LAB_SSH_PASSWORD}"})
+        attach("fixture-ssh", "frontend", "eth1", 210)
+        nodes["fixture-ssh"]["exec"].append(
+            f"ip route replace {config['link_subnet']} via {config['frontend_gateway']} dev eth1")
 
     node("controller", "controller")
     nodes["controller"]["labels"]["ztm.mode"] = "simulation"
