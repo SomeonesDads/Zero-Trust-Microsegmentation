@@ -1,8 +1,10 @@
-# Zero-Trust Microsegmentation — M1–M7
+# Zero-Trust Microsegmentation — M1–M8
 
-This repository contains the simulation core, Containerlab testbed, Linux eBPF/conntrack telemetry, scoped tc/eBPF containment, the M6 attack harness, and the M7 experiment runner. Simulation and dry-run remain the defaults. Real two-host acceptance and production experiments must run on the prepared lab; no live results are claimed by the offline checks.
+This repository contains the simulation core, Containerlab testbed, Linux eBPF/conntrack telemetry, scoped tc/eBPF containment, attack/experiment runners, M8 analysis and reporting, and a LangGraph adapter over the reference agents. Simulation and dry-run remain the defaults. Real two-host acceptance and production experiments must run on the prepared lab; no live results are claimed by the offline checks.
 
 - [M6/M7 setup, commands, baselines and evidence](docs/EXPERIMENTS.md)
+- [M8 analysis, resource measurements and LangGraph](docs/ANALYSIS.md)
+- [Final implementation report and evidence status](docs/FINAL_REPORT.md)
 - [Source specification and milestone acceptance](SPECS.MD)
 
 ## Run
@@ -15,7 +17,7 @@ python -m pytest -q
 python -m app.main
 ```
 
-The simulation API can be served with `uvicorn app.main:app`. Endpoints include `/health`, `/events`, `/graph`, `/alerts`, `/policies`, `/agent-status`, `/telemetry-health`, `/scores`, and `/policy-audit`. Use `python -m scripts.offline_smoke` to test capture generation, held-out calibration, model persistence, and replay without Linux privileges.
+The simulation API can be served with `uvicorn app.main:app`. Endpoints include `/health`, `/events`, `/graph`, `/alerts`, `/policies`, `/agent-status`, `/telemetry-health`, `/scores`, `/policy-audit`, and `/experiment-results`. The last endpoint reads only the explicitly configured M8 summary path. Use `python -m scripts.offline_smoke` to test capture generation, held-out calibration, model persistence, and replay without Linux privileges.
 
 Simulator, replay, and live sources share one async telemetry interface. NetworkX maintains service and instance graphs. Isolation Forest uses bounded windows and independent baseline calibration. JSONL artifacts preserve scores and policy lifecycle audits. The static comparison generates NetworkPolicy artifacts and applies their fixed IPv4/TCP allow-list projection with lab tc/eBPF filters.
 
@@ -90,5 +92,16 @@ python -m app.experiments.runner sweep --config configs/experiments-dev.json \
   --baseline data/m7-dev-baseline --output data/m7-dev-sweep
 ```
 
-The rehearsal trains the detector and exercises dry-run comparisons. It generates Suricata configuration without running the IDS, records no measured RPS or containment latency, and keeps synthetic manifests separate from real-testbed data. See [the experiment guide](docs/EXPERIMENTS.md) for live setup, explicit attack/enforcement gates, crash recovery and opt-in acceptance tests. M8 analysis/reporting and the LangGraph adapter remain subsequent work.
+The rehearsal trains the detector and exercises dry-run comparisons. It generates Suricata configuration without running the IDS, records no measured RPS or containment latency, and keeps synthetic manifests separate from real-testbed data. See [the experiment guide](docs/EXPERIMENTS.md) for live setup, explicit attack/enforcement gates, crash recovery and opt-in acceptance tests.
+
+## M8: analysis and LangGraph
+
+Generate a standalone report with ROC/AUC, precision/recall/F1/FPR, edge metrics, confidence intervals, containment/reaction CDFs, stage timings, benign-request failures and resource measurements:
+
+```bash
+python -m app.metrics.analysis --sweep data/m7-dev-sweep --output data/m8-report
+python -m app.main --config configs/simulation-langgraph.json
+```
+
+The analyzer writes `report.html`, JSON/CSV results, source hashes, a SQLite sample index, and PNG/SVG/PDF figures. Synthetic runs have no measured containment or HTTP-throughput claims. Missing/ambiguous truth stays unknown, incomplete trials remain visible, and uncontained attacks remain censored in latency analysis. LangGraph uses the same agent operations, queue, approval gates and rollback lifecycle; asyncio remains the default. See [the M8 guide](docs/ANALYSIS.md) for profiling, live requirements and interpretation.
 

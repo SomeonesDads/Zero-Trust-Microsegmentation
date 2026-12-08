@@ -1,0 +1,6 @@
+{
+  "orchestrator": "langgraph",
+  "enforcement_mode": "dry-run",
+  "source": "simulator",
+  "output_dir": "data/runs/langgraph-simulation"
+}

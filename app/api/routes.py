@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from typing import Literal
+import asyncio
+import json
+from pathlib import Path
 from fastapi import APIRouter, Request, Query, Response, Header, HTTPException
 import secrets
 
@@ -78,7 +81,8 @@ async def rollback_policy(request: Request, policy_id: str, authorization: str |
 async def agent_status(request: Request) -> dict:
     state = request.app.state.orchestrator
     return {"graph_observer": state.status, "threat_analysis": state.status,
-            "enforcement": state.enforcer.mode, "backend": state.enforcer.backend.name, "error": state.error}
+            "enforcement": state.enforcer.mode, "backend": state.enforcer.backend.name, "error": state.error,
+            "orchestrator": request.app.state.config.orchestrator}
 
 
 @router.get("/telemetry-health")
@@ -98,4 +102,23 @@ async def scores(request: Request, limit: int = Query(1000, ge=1, le=10000)) -> 
 @router.get("/policy-audit")
 async def audit(request: Request) -> list[dict]:
     return list(request.app.state.orchestrator.enforcer.audit)
+
+
+@router.get("/experiment-results")
+async def experiment_results(request: Request):
+    configured = request.app.state.config.experiment_results_path
+    if not configured:
+        return {"available": False, "reason": "configure experiment_results_path to a generated M8 summary.json"}
+    def read():
+        path = Path(configured)
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            raise ValueError("experiment summary is missing or exceeds 1 MiB")
+        value = json.loads(path.read_text())
+        if value.get("data_kind") not in {"synthetic", "real-testbed"}:
+            raise ValueError("not an M8 experiment summary")
+        return value
+    try:
+        return {"available": True, "summary": await asyncio.to_thread(read)}
+    except (OSError, ValueError):
+        raise HTTPException(503, "configured experiment summary is unavailable or invalid")
 

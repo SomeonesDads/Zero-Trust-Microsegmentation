@@ -61,8 +61,11 @@ class DryRunEnforcer:
         self.store = store
         self.policies: dict[str, Policy] = {}
         self.audit: list[dict] = []
+        self.triggers: dict[str, dict] = {}
 
     def propose(self, finding: Finding) -> Policy:
+        if finding.evidence_layer != "connection":
+            raise ValueError("application indicator alone does not establish a malicious connection")
         if finding.attribution != "resolved":
             raise ValueError("policy requires resolved container attribution")
         source = finding.src_container or finding.source
@@ -79,6 +82,9 @@ class DryRunEnforcer:
                         src_container_id=finding.src_container_id, dst_container_id=finding.dst_container_id,
                         src_ip=finding.src_ip, dst_ip=finding.dst_ip)
         self.policies[policy_id] = policy
+        self.triggers[policy_id] = {"event_id": finding.event_id, "detected_wall": finding.timestamp.isoformat(),
+            "detected_mono": finding.detected_mono, "indicator_mono": finding.timestamp_mono,
+            "indicator_wall": finding.indicator_timestamp.isoformat() if finding.indicator_timestamp else None}
         self._audit(policy, "proposed")
         if self.mode == "auto-approve":
             return self.approve(policy_id)
@@ -148,6 +154,8 @@ class DryRunEnforcer:
         entry = {"timestamp": datetime.now(timezone.utc).isoformat(), "timestamp_mono": time.monotonic(),
                  "policy_id": policy.policy_id, "transition": transition,
                  "backend": self.backend.name, "mode": self.mode}
+        if policy.policy_id in self.triggers:
+            entry["trigger"] = self.triggers[policy.policy_id]
         if error:
             entry["error"] = error
         if evidence := self.backend.evidence.get(policy.policy_id):

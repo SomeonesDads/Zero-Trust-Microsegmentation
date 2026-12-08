@@ -13,6 +13,7 @@ from app.api.routes import router
 from app.config import RuntimeConfig
 from app.detection.isolation_forest import IsolationForestDetector
 from app.orchestration.asyncio_orchestrator import Orchestrator
+from app.orchestration.langgraph_adapter import LangGraphOrchestrator
 from app.policies.enforcement import DryRunEnforcer
 from app.policies.tc_ebpf import TcEBPFBackend
 from app.telemetry.simulator import SimulatorSource, baseline_events, synthetic_events
@@ -56,7 +57,7 @@ def build_app(config_path: str | Path | None = None) -> FastAPI:
                             config.lab_config, config.enforcement_clang)
                if config.enable_real_enforcement else None)
     enforcer = DryRunEnforcer(config.enforcement_mode, backend, store)
-    orchestrator = Orchestrator(source, detector=detector, enforcer=enforcer,
+    orchestrator = (LangGraphOrchestrator if config.orchestrator == "langgraph" else Orchestrator)(source, detector=detector, enforcer=enforcer,
                                queue_size=config.queue_size, retention=config.retention, store=store)
 
     async def prepare() -> None:

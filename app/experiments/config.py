@@ -16,6 +16,7 @@ class ExperimentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
     development: bool = False
+    orchestrator: Literal["asyncio", "langgraph"] = "asyncio"
     baseline_seconds: float = Field(default=1800, ge=60, le=86400, allow_inf_nan=False)
     baseline_rps: int = Field(default=100, ge=1, le=2000)
     loads: list[int] = Field(default_factory=lambda: [100, 500, 1000, 2000], min_length=1)

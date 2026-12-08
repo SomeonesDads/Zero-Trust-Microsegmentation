@@ -41,6 +41,7 @@ class ConntrackReader:
         # Start the event listener BEFORE taking the snapshot to close the gap.
         process = await asyncio.create_subprocess_exec(*prefix, "-E", "-p", "tcp", "-f", "ipv4",
             "-o", "timestamp", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.process = process
         async def errors():
             async for line in process.stderr:
                 text = line.decode(errors="replace").strip()

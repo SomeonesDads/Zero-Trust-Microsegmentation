@@ -24,6 +24,8 @@ from app.experiments.resources import LabResources
 from app.experiments.static import StaticBackend, allowlist, artifacts as static_artifacts
 from app.experiments.suricata import Suricata, artifacts as ids_artifacts, finding as ids_finding, cleanup as ids_cleanup
 from app.orchestration.asyncio_orchestrator import Orchestrator
+from app.orchestration.langgraph_adapter import LangGraphOrchestrator
+from app.metrics.resources import ResourceSampler
 from app.policies.enforcement import DryRunEnforcer
 from app.policies.tc_ebpf import TcEBPFBackend, ContainmentNotVerifiable
 from app.storage import RunStore, read_events, store_call
@@ -145,6 +147,10 @@ class ExperimentOrchestrator(Orchestrator):
             return None
 
 
+class LangGraphExperimentOrchestrator(LangGraphOrchestrator, ExperimentOrchestrator):
+    """Same experiment proposal rejection semantics with LangGraph scheduling."""
+
+
 class Experiments:
     def __init__(self, config):
         self.config = config
@@ -178,7 +184,7 @@ class Experiments:
         info.update(requested_http_rps=self.config.baseline_rps, requested_duration_seconds=self.config.baseline_seconds,
             timing="measured" if live else "logical synthetic time; no load/performance measurements")
         write_json(output / "manifest.json", info)
-        source = capture = task = load = None
+        source = capture = task = load = resource_task = None
         failure = None
         started = time.monotonic()
         try:
@@ -191,6 +197,8 @@ class Experiments:
                     queue_size=self.config.telemetry_queue_size)
                 capture = Capture(source, output / "events.jsonl", self.config.capture_max_bytes)
                 task = asyncio.create_task(drain(capture))
+                sampler = ResourceSampler(output / "resources.jsonl", source)
+                resource_task = asyncio.create_task(sampler.run())
                 await ready(source, task)
                 info["collector_was_ready"] = True
                 load = LoadSession(self.config, self.lab, output / "load", self.config.baseline_rps,
@@ -222,6 +230,12 @@ class Experiments:
                     if isinstance(result, dict):
                         info["load"] = result
                         info["achieved_http_rps"] = result["achieved_http_rps"]
+                except BaseException as error:
+                    failure = failure or error
+            if resource_task:
+                try:
+                    await stop_task(resource_task)
+                    await store_call(sampler.sample)
                 except BaseException as error:
                     failure = failure or error
             if source:
@@ -328,6 +342,7 @@ class Experiments:
         info = manifest(self.config, self.lab, "real-testbed" if live else "synthetic", "trial", live=live)
         model = IsolationForestDetector.load(baseline / "model.json")
         info.update(condition=row, seed=row["seed"], requested_http_rps=row["requested_http_rps"],
+            orchestrator=self.config.orchestrator,
             detector_threshold=model.threshold, model_sha256=sha256((baseline / "model.json").read_bytes()).hexdigest(),
             baseline_manifest_sha256=sha256((baseline / "manifest.json").read_bytes()).hexdigest(),
             enforcement_mode="auto-approve" if live else "dry-run", comparison=row["variant"],
@@ -382,7 +397,8 @@ class Experiments:
                     handle.write(event.model_dump_json() + "\n")
             info["synthetic_background"] = {"events": len(context), "malicious": False,
                 "scope": "detector warm-up samples; no HTTP load measurement"}
-            controller = Orchestrator(SimulatorSource(context + events), detector=model, store=store,
+            controller_class = LangGraphOrchestrator if self.config.orchestrator == "langgraph" else Orchestrator
+            controller = controller_class(SimulatorSource(context + events), detector=model, store=store,
                 enforcer=DryRunEnforcer(store=store))
             await controller.run()
             info["pipeline"] = controller.metrics
@@ -396,8 +412,9 @@ class Experiments:
         live_source = LiveSource(self.config.harness.lab_config, self.config.collector_python,
             queue_size=self.config.telemetry_queue_size)
         capture = Capture(live_source, output / "events.jsonl", self.config.capture_max_bytes)
-        task = auxiliary = attack_task = None
+        task = auxiliary = attack_task = resource_task = None
         backend = enforcer = ids = load = delayed = controller = None
+        sampler = None
         store = RunStore(output / "pipeline", self.config.capture_max_bytes, 1)
         failure = None
         try:
@@ -463,7 +480,7 @@ class Experiments:
                                 found = ids_finding(record, backend.registry)
                                 if found:
                                     await store_call(store.append, "findings", found)
-                                    if found.attribution == "resolved":
+                                    if found.attribution == "resolved" and found.evidence_layer == "connection":
                                         try:
                                             await store_call(enforcer.propose, found)
                                         except (ValueError, ContainmentNotVerifiable):
@@ -476,10 +493,13 @@ class Experiments:
                     if variant == "siem-emulated":
                         source = delayed = DelayedSource(capture, self.config.shipping_delay_seconds,
                             self.config.shipping_queue_size)
-                    controller = ExperimentOrchestrator(source, detector=model, enforcer=enforcer, store=store,
-                        queue_size=self.config.analysis_queue_size)
+                    controller_class = LangGraphExperimentOrchestrator if self.config.orchestrator == "langgraph" else ExperimentOrchestrator
+                    controller = controller_class(source, detector=model, enforcer=enforcer, store=store,
+                        queue_size=self.config.analysis_queue_size, sample_resources=False)
                     task = asyncio.create_task(controller.run())
             await ready(live_source, task)
+            sampler = ResourceSampler(output / "resources.jsonl", live_source, ids)
+            resource_task = asyncio.create_task(sampler.run())
             info["collector_was_ready"] = True
             load = LoadSession(self.config, self.lab, output / "load", row["requested_http_rps"],
                 row["seed"], ranges, env_file)
@@ -512,6 +532,8 @@ class Experiments:
                 except BaseException as error:
                     failure = failure or error
             actions = []
+            if resource_task:
+                actions.append(("resource-sampler", lambda: stop_task(resource_task)))
             if auxiliary:
                 actions.append(("auxiliary", lambda: stop_task(auxiliary)))
             if task:
@@ -544,9 +566,12 @@ class Experiments:
             info["connection_events_per_second"] = capture.summary()["connection_events_per_second"]
             info["telemetry_complete"] = telemetry_valid(live_source.health(), info.get("collector_was_ready", False))
             info["pipeline_rotations"] = store.rotations
+            if sampler:
+                info["resource_sampling"] = {"samples": sampler.samples, "read_errors": sampler.errors}
             info["telemetry_complete"] &= not any(store.rotations.values())
             if controller:
                 info["pipeline"] = controller.metrics
+                info["agent_resources"] = controller.stage_meter.snapshot()
                 info["telemetry_complete"] &= not controller.metrics["analysis_queue_dropped"]
             if delayed:
                 info["shipping"] = delayed.stats

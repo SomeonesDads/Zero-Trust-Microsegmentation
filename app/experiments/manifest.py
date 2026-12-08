@@ -37,7 +37,7 @@ def code_digest():
 
 def manifest(config, lab, kind, phase, *, live=False):
     packages = {}
-    for name in ("scikit-learn", "numpy", "pydantic", "locust"):
+    for name in ("scikit-learn", "numpy", "pydantic", "locust", "langgraph", "matplotlib"):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:

@@ -15,12 +15,16 @@ dependencies = [
   "scikit-learn==1.6.0",
   "threadpoolctl==3.5.0",
   "uvicorn==0.34.0",
+  "langgraph==1.2.25",
+  "matplotlib==3.10.0",
 ]
 
 [project.scripts]
 ztm-sim = "app.main:run"
 ztm-attacks = "app.experiments.harness:main"
 ztm-experiments = "app.experiments.runner:main"
+ztm-analyze = "app.metrics.analysis:main"
+ztm-profile = "app.metrics.profile:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

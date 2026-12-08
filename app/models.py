@@ -86,6 +86,10 @@ class Finding(BaseModel):
     dst_container_id: str | None = None
     src_ip: str | None = None
     dst_ip: str | None = None
+    src_port: int | None = Field(default=None, ge=0, le=65535)
+    indicator_timestamp: datetime | None = None
+    detected_mono: float | None = None
+    evidence_layer: Literal["connection", "application"] = "connection"
 
 
 class Policy(BaseModel):

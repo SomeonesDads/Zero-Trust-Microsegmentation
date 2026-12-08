@@ -114,6 +114,8 @@ def finding(record, registry):
         dst_container=destination.name if destination else None, dst_port=port,
         attribution="resolved" if resolved else "external", src_container_id=source.container_id if resolved else None,
         dst_container_id=destination.container_id if resolved else None, src_ip=src, dst_ip=dst,
+        src_port=record.get("src_port"), indicator_timestamp=stamp, detected_mono=time.monotonic(),
+        evidence_layer="application" if record["alert"]["signature_id"] == 7700004 else "connection",
         event_id=f"eve:{record.get('flow_id')}:{record['timestamp']}:{record['alert']['signature_id']}")
 
 
@@ -147,8 +149,9 @@ class Suricata:
             if not alive:
                 raise RuntimeError("Suricata failed startup; inspect its scoped log")
             if log.exists() and "engine started" in log.read_text().lower():
+                self.pid = int(command(["docker", "inspect", "--format", "{{.State.Pid}}", self.name]).strip())
                 return {"container_id": self.container_id, "image_id": command(["docker", "inspect", "--format", "{{.Image}}", self.name]).strip(),
-                    "version": command(["docker", "exec", self.name, "suricata", "-V"]).strip()}
+                    "version": command(["docker", "exec", self.name, "suricata", "-V"]).strip(), "pid": self.pid}
             time.sleep(.5)
         raise TimeoutError("Suricata readiness timed out")
 

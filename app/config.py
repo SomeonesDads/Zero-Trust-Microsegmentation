@@ -33,6 +33,8 @@ class RuntimeConfig(SimulationConfig):
     enforcement_token_env: str = "ZTM_ENFORCEMENT_TOKEN"
     enforcement_clang: str = "clang"
     source: Literal["simulator", "replay", "live"] = "simulator"
+    orchestrator: Literal["asyncio", "langgraph"] = "asyncio"
+    experiment_results_path: str | None = None
     replay_path: str | None = None
     model_path: str | None = None
     lab_config: str = "configs/lab.json"
