@@ -76,3 +76,24 @@ sudo env DOCKER_HOST=$DOCKER_HOST .venv/bin/python -m app.telemetry.live --durat
 sudo .venv/bin/python -m app.training --capture data/baseline-wsl --output data/models/baseline.json
 bash scripts/live_e2e_demo.sh
 ```
+
+## Update 2026-12-09: Host 2 emulation and M6/M8
+
+To run the two-host tests on one machine, Host 2 is emulated as a separate network namespace (`host2`). It is joined to Host 1 by a veth pair: `lab0` 10.77.0.1/30 on Host 1 and 10.77.0.2/30 inside the namespace, with a route to 10.77.10.0/24. An sshd runs in the namespace on 10.77.0.2 (root key only), and `/opt/ztm` points at the checkout. The kernel and clock are shared with Host 1, so this is an emulation, not two machines.
+
+- `lab.cli verify-host2` passed: from Host 2, only the web tier is reachable.
+- Chrony needs `SYNC_IN_CONTAINER="yes"` in `/etc/default/chrony`, plus a refclock on the Hyper-V PTP clock (`refclock PHC /dev/ptp_hyperv poll 3 dpoll -2`). Even with that, the WSL clock sometimes jumps 15–50 ms. When the offset exceeds the 5 ms bound, the harness correctly refuses or invalidates the run. Retry in a window where `chronyc tracking` reports a small offset.
+- Suricata image: `debian:bookworm-slim` no longer ships suricata, so the image is now based on `ubuntu:24.04` (Suricata 7.0.3).
+- `configs/experiments-dev-wsl.json` is the development matrix with `host2_python` pointing at a venv that has locust.
+- A 30-minute baseline (3,636 events, held-out calibration FPR 0.97%) gave zero alerts during the benign period of the e2e run. While a container is attacking, its normal edges can also be flagged, because the features are per instance.
+
+M6 Linux results (`tests/test_m6_linux.py`, lab-m6 topology, 17 containers):
+
+| Scenario | Result |
+|---|---|
+| A11 | passed |
+| A13 | passed after a retry (the first run was invalidated by the clock gate) |
+| N02 | passed after a retry (clock gate) |
+| N03 | failed: RuntimeError in the one-shot replica scenario; still open |
+
+M8 (`tests/test_m8_linux.py`): the first attempt aborted before baseline capture because the clocks were outside the bound. See the thread or the latest commit for retry status.
