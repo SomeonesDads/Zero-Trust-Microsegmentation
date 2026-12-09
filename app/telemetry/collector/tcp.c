@@ -20,7 +20,7 @@ struct event_t {
 };
 BPF_HASH(allowed_netns, u32, u8, 128);
 BPF_HASH(connecting, u64, struct sock *, 16384);
-BPF_LRU_HASH(accepted, u64, u8, 32768);
+BPF_TABLE("lru_hash", u64, u8, accepted, 32768);
 BPF_PERF_OUTPUT(events);
 /* attempted output, submit failures, entry-map failures */
 BPF_ARRAY(counters, u64, 3);
@@ -30,13 +30,22 @@ static inline void count(u32 key) {
     if (value) __sync_fetch_and_add(value, 1);
 }
 
+/* Explicit kernel reads: BCC's automatic rewriting misses some sock pointers
+ * (e.g. one loaded from a map), which the verifier then rejects. */
 static inline u32 namespace_id(struct sock *sk) {
-    struct net *net = sk->__sk_common.skc_net.net;
-    return net->ns.inum;
+    struct net *net = NULL;
+    u32 inum = 0;
+    bpf_probe_read_kernel(&net, sizeof(net), &sk->__sk_common.skc_net.net);
+    if (!net) return 0;
+    bpf_probe_read_kernel(&inum, sizeof(inum), &net->ns.inum);
+    return inum;
 }
 
 static inline int emit(struct pt_regs *ctx, struct sock *sk, u32 kind, int result) {
-    if (!sk || sk->__sk_common.skc_family != AF_INET) return 0;
+    u16 family = 0;
+    if (!sk) return 0;
+    bpf_probe_read_kernel(&family, sizeof(family), &sk->__sk_common.skc_family);
+    if (family != AF_INET) return 0;
     u32 ns = namespace_id(sk);
     if (!allowed_netns.lookup(&ns)) return 0;
     struct event_t event = {};
@@ -44,10 +53,12 @@ static inline int emit(struct pt_regs *ctx, struct sock *sk, u32 kind, int resul
     event.cgroup_id = bpf_get_current_cgroup_id();
     event.netns_id = ns;
     event.pid = bpf_get_current_pid_tgid() >> 32;
-    event.src_ip = sk->__sk_common.skc_rcv_saddr;
-    event.dst_ip = sk->__sk_common.skc_daddr;
-    event.src_port = sk->__sk_common.skc_num;
-    event.dst_port = ntohs(sk->__sk_common.skc_dport);
+    u16 dport = 0;
+    bpf_probe_read_kernel(&event.src_ip, sizeof(event.src_ip), &sk->__sk_common.skc_rcv_saddr);
+    bpf_probe_read_kernel(&event.dst_ip, sizeof(event.dst_ip), &sk->__sk_common.skc_daddr);
+    bpf_probe_read_kernel(&event.src_port, sizeof(event.src_port), &sk->__sk_common.skc_num);
+    bpf_probe_read_kernel(&dport, sizeof(dport), &sk->__sk_common.skc_dport);
+    event.dst_port = ntohs(dport);
     event.kind = kind;
     event.result = result;
     bpf_get_current_comm(event.comm, sizeof(event.comm));

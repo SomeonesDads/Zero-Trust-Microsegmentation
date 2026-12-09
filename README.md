@@ -25,6 +25,8 @@ Simulator, replay, and live sources share one async telemetry interface. Network
 
 The M2–M4 development session ran offline tests on Windows with Python 3.10.5. Ubuntu WSL exposes kernel 6.18.33.2 and BTF, but BCC, Containerlab, conntrack, and chrony were missing; Docker Engine was not available. Run the documented Linux acceptance tests on the Mini PC and laptop before claiming real deployment or telemetry success.
 
+A later single-host run on WSL2 (kernel 6.18) deployed all 15 containers, passed the base-lab and M5 Linux acceptance tests, and completed a live detect → approve → tc/eBPF block → rollback cycle. It also found and fixed three real-kernel bugs. Details, setup and limits are in [docs/WSL2_SINGLE_HOST.md](docs/WSL2_SINGLE_HOST.md). The M6–M8 two-host tests have still not run.
+
 ## Safety and limitations
 
 Simulation remains the default. The lab CLI can deploy containers, configure owned bridges/firewall tables with explicit apply commands, and open allow-listed lab test connections. Live telemetry requires Linux, BCC, kernel support, and privileges. Packet blocking requires the explicit M5 configuration below. All outputs distinguish simulator/replay/live sources. Linux kernel attachment and two-host deployment need acceptance testing on the target hardware; offline tests alone do not establish those results.
