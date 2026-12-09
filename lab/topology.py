@@ -124,10 +124,11 @@ def build_topology(config: dict, web_config: str = "../services/web/nginx.conf")
     return {
         "name": config["name"],
         "topology": {
-            "defaults": {
+            # Scoped to linux nodes: newer Containerlab rejects network-mode on bridge nodes.
+            "kinds": {"linux": {
                 "network-mode": "none", "privileged": False, "cap-add": ["NET_ADMIN"],
                 "sysctls": {"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.disable_ipv6": "1"},
-            },
+            }},
             "nodes": nodes, "links": links,
         },
     }

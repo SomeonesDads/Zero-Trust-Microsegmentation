@@ -1,0 +1,11 @@
+{
+  "development": true,
+  "baseline_seconds": 60,
+  "loads": [100],
+  "trials": 1,
+  "scenarios": ["A11", "A13", "N01"],
+  "variants": ["adaptive", "static", "suricata", "siem-emulated"],
+  "warmup_seconds": 1,
+  "observation_seconds": 1,
+  "harness": {"host2_python": "/opt/ztm/.venv-load/bin/python"}
+}

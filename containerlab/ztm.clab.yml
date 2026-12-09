@@ -1,15 +1,17 @@
 {
   "name": "ztm",
   "topology": {
-    "defaults": {
-      "network-mode": "none",
-      "privileged": false,
-      "cap-add": [
-        "NET_ADMIN"
-      ],
-      "sysctls": {
-        "net.ipv4.ip_forward": "0",
-        "net.ipv6.conf.all.disable_ipv6": "1"
+    "kinds": {
+      "linux": {
+        "network-mode": "none",
+        "privileged": false,
+        "cap-add": [
+          "NET_ADMIN"
+        ],
+        "sysctls": {
+          "net.ipv4.ip_forward": "0",
+          "net.ipv6.conf.all.disable_ipv6": "1"
+        }
       }
     },
     "nodes": {

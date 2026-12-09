@@ -29,6 +29,19 @@ def parse_conntrack(line: str, netns_id: int, stamp: float | None = None) -> dic
         "netns_id": netns_id}
 
 
+# Kernels >= 5.x register conntrack hooks per netns only on demand, so a bare
+# ctnetlink listener sees nothing. This owned, accept-only table makes the
+# kernel track flows in the lab netns; it never drops or rewrites packets.
+TRACKING_TABLE = """add table inet ztm_ct
+delete table inet ztm_ct
+table inet ztm_ct {
+  comment "managed-by-ztm: passive conntrack enablement, accept-only"
+  chain pre { type filter hook prerouting priority -300; policy accept; ct state new counter accept; }
+  chain out { type filter hook output priority -300; policy accept; ct state new counter accept; }
+}
+"""
+
+
 class ConntrackReader:
     def __init__(self, pid: int, netns_id: int) -> None:
         self.pid, self.netns_id = pid, netns_id
@@ -36,10 +49,19 @@ class ConntrackReader:
         self.overruns = 0
         self.stderr = deque(maxlen=20)
 
+    async def enable_tracking(self) -> None:
+        nft = await asyncio.create_subprocess_exec("nsenter", "-t", str(self.pid), "-n", "nft", "-f", "-",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _, err = await asyncio.wait_for(nft.communicate(TRACKING_TABLE.encode()), 15)
+        if nft.returncode:
+            raise RuntimeError("conntrack enablement failed: " + err.decode(errors="replace"))
+
     async def records(self):
+        await self.enable_tracking()
         prefix = ["nsenter", "-t", str(self.pid), "-n", "conntrack"]
         # Start the event listener BEFORE taking the snapshot to close the gap.
-        process = await asyncio.create_subprocess_exec(*prefix, "-E", "-p", "tcp", "-f", "ipv4",
+        # No -f on -E: conntrack-tools < 1.4.7 rejects it; lab netns are IPv4-only and the parser ignores IPv6.
+        process = await asyncio.create_subprocess_exec(*prefix, "-E", "-p", "tcp",
             "-o", "timestamp", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         self.process = process
         async def errors():

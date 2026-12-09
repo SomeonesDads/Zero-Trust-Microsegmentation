@@ -25,9 +25,9 @@ def test_topology_count_isolation_and_replica_wiring() -> None:
     nodes = topology["nodes"]
     containers = {name: node for name, node in nodes.items() if node["kind"] == "linux"}
     assert len(containers) == CONFIG["container_count"] == 15
-    assert topology["defaults"]["network-mode"] == "none"
-    assert topology["defaults"]["sysctls"]["net.ipv4.ip_forward"] == "0"
-    assert topology["defaults"]["privileged"] is False
+    assert topology["kinds"]["linux"]["network-mode"] == "none"
+    assert topology["kinds"]["linux"]["sysctls"]["net.ipv4.ip_forward"] == "0"
+    assert topology["kinds"]["linux"]["privileged"] is False
     assert all("ports" not in node for node in containers.values())
     membership = {name: set() for name in containers}
     endpoints = set()
