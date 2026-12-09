@@ -94,6 +94,8 @@ M6 Linux results (`tests/test_m6_linux.py`, lab-m6 topology, 17 containers):
 | A11 | passed |
 | A13 | passed after a retry (the first run was invalidated by the clock gate) |
 | N02 | passed after a retry (clock gate) |
-| N03 | failed: RuntimeError in the one-shot replica scenario; still open |
+| N03 | passed after fixing the veth alias bug below |
 
 M8 (`tests/test_m8_linux.py`): the first attempt aborted before baseline capture because the clocks were outside the bound. See the thread or the latest commit for retry status.
+
+Fourth real-kernel bug: on this kernel, `ip link add ... alias X type veth` does not set the alias. `LabResources.close()` then refused to delete the owned `m6h*` links ("owned link cleanup failed"). That made N03 and the M8 sweep fail. The fix sets the alias explicitly after creating the link.

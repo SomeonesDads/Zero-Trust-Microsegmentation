@@ -81,6 +81,8 @@ class LabResources:
         self.save()
         alias = OWNER + ":" + self.state["owner"]
         command(["ip", "link", "add", "name", host, "alias", alias, "type", "veth", "peer", "name", peer])
+        # Some kernels ignore IFLA_IFALIAS on RTM_NEWLINK; set it explicitly so cleanup can prove ownership.
+        command(["ip", "link", "set", "dev", host, "alias", alias])
         command(["ip", "link", "set", "dev", host, "master", bridge])
         command(["ip", "link", "set", "dev", host, "up"])
         command(["ip", "link", "set", "dev", peer, "netns", str(item.pid)])
